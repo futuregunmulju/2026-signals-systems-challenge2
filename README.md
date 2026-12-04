@@ -6,10 +6,9 @@
 GitHub의 `main`에서 **Code → Download ZIP**으로 받은 뒤 압축을 풀고, Python 3.11 또는 3.12 가상환경에서 실행합니다. CPU 실행을 검증했습니다. `input` 폴더를 만들고 채점용 WAV를 넣으세요.
 ```sh
 python -m pip install -r requirements.txt
-python weights.py
 python inference.py
 ```
-입력: 16 kHz, 모노, 48,000샘플 WAV. 출력: 동일 파일명·샘플레이트·채널·샘플 수·WAV subtype. 비어 있는 출력 폴더를 사용합니다. `weights.py`가 동봉된 원본 코드 압축을 풀고 두 공식 가중치의 고정 버전을 내려받아 SHA-256을 검사합니다. 가중치를 준비한 뒤 추론에 인터넷은 필요하지 않습니다.
+입력: 16 kHz, 모노, 48,000샘플 WAV. 출력: 동일 파일명·샘플레이트·채널·샘플 수·WAV subtype. 비어 있는 출력 폴더를 사용합니다. 가중치는 세 개의 model-weights.part 파일로 main ZIP에 포함되어 있습니다. 기본 실행 시 자동으로 복원하고 SHA-256을 검사합니다. 의존성을 설치한 후 별도 가중치 다운로드나 인터넷 연결은 필요 없습니다.
 
 ## 모델 선택
 전체 3초를 분할하지 않고 처리합니다. DNS는 크기·위상을 복원합니다. MossFormer 출력은 DNS 출력에 대해 최대 ±160샘플 지연 및 이득을 맞춘 뒤 두 파형을 고정 비율로 섞습니다. 정답 파형은 추론 과정에서 참조하지 않습니다.
@@ -31,11 +30,11 @@ python inference.py
 ## 저장소 구성
 - `inference.py`: 기본 실행 진입점 (`input/` → `output/`)
 - `denoise.py`: 앙상블 및 폴더 단위 WAV 추론 구현
-- `weights.py`: 공식 가중치 다운로드와 무결성 확인, 동봉 모델 코드 압축 해제
+- `weights.py`: 공식 가중치 출처·해시 확인 및 동봉 모델 코드 압축 해제
 - `requirements.txt`: 실행 의존성
 - `vendor_mpsenet.zip`: 구성 파일 및 MIT 고지가 포함된 MP-SENet 추론 소스
 
 ## 출처
 - [MP-SENet](https://github.com/yxlu-0102/MP-SENet/tree/89932cfe90d1dacb8e170e4a331d762462c21792), Ye-Xin Lu, Yang Ai, Zhen-Hua Ling. 공식 DNS 체크포인트 사용. MIT 고지는 `vendor_mpsenet.zip`에 보존. 동봉 코드에서 추론에 필요 없는 학습 함수는 제외했습니다.
-- [MossFormerGAN SE 16K 공식 가중치](https://huggingface.co/alibabasglab/MossFormerGAN_SE_16K/tree/dcb1b20e1e44d435090072ab9b223c792ea1f624), Apache-2.0. ClearVoice 0.1.2 의존성으로 사용. 가중치 원본은 `python weights.py`로 받습니다.
+- [MossFormerGAN SE 16K 공식 가중치](https://huggingface.co/alibabasglab/MossFormerGAN_SE_16K/tree/dcb1b20e1e44d435090072ab9b223c792ea1f624), Apache-2.0. ClearVoice 0.1.2 의존성으로 사용. 공식 원본 가중치를 변경 없이 동봉했습니다.
 - [ESC-50](https://github.com/karolpiczak/ESC-50), [URGENT 2024](https://urgent-challenge.github.io/). 이 저장소에는 수업 WAV, 외부 데이터, 출력 음성, 계정 정보가 포함되지 않습니다.
