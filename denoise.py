@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -12,6 +13,7 @@ import soundfile as sf
 import torch
 from scipy.signal import correlate, correlation_lags
 from weights import check_weights
+from vendor_tfloco.model import load_model
 
 ROOT = Path(__file__).resolve().parent
 VENDOR = ROOT / "vendor_mpsenet"
@@ -22,26 +24,26 @@ from transforms import mag_pha_stft, mag_pha_istft
 
 RATE, LENGTH = 16000, 48000
 
-def align(m,d):
-    # Small clock offset, fitted only to model outputs (no clean reference).
-    co=correlate(m,d,mode='full',method='fft'); lags=correlation_lags(len(m),len(d),'full')
+def align_for_blend(x,y):
+    co=correlate(x,y,mode='full',method='fft')
+    lags=correlation_lags(len(x),len(y),'full')
     ix=np.flatnonzero(abs(lags)<=160)
     lag=int(lags[ix[np.argmax(abs(co[ix]))]])
-    aligned=np.zeros_like(m)
-    if lag>=0:
-        aligned[:len(m)-lag]=m[lag:]
-    else:
-        aligned[-lag:]=m[:len(m)+lag]
-    gain=np.dot(aligned,d)/max(np.dot(aligned,aligned),1e-9)
-    if abs(gain)<.25 or abs(gain)>4.:
-        return d,lag
-    return aligned*np.float32(gain),lag
+    z=np.zeros_like(x)
+    if lag>=0:z[:len(x)-lag]=x[lag:]
+    else:z[-lag:]=x[:len(x)+lag]
+    a,p,q=float(z@y),float(z@z),float(y@y)
+    gain=a/max(p,1e-9); cos=abs(a)/max(math.sqrt(p*q),1e-9)
+    return z*np.float32(gain) if .25<=abs(gain)<=4 else y,float(np.clip(cos,0,1))
+
+TF_FRACTION = 0.40
+
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input_dir", type=Path, default=ROOT / "input")
     parser.add_argument("--output_dir", type=Path, default=ROOT / "output")
-    parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="cpu")
+    parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
     parser.add_argument("--threads", type=int, default=1)
     args = parser.parse_args()
     if args.threads < 1:
@@ -65,7 +67,12 @@ def main():
     from clearvoice import ClearVoice
     from unittest.mock import patch
     device = ("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device
+    if device == "cuda" and not torch.cuda.is_available():
+        parser.error("CUDA was requested but is not available")
     torch.set_num_threads(args.threads)
+    if device == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
     ckpt = VENDOR / "best_ckpt" / "g_best_dns"
     expected = (VENDOR / "best_ckpt" / "SHA256.txt").read_text().strip()
     if hashlib.sha256(ckpt.read_bytes()).hexdigest() != expected:
@@ -80,6 +87,9 @@ def main():
             moss = ClearVoice(task="speech_enhancement", model_names=["MossFormerGAN_SE_16K"])
     else:
         moss = ClearVoice(task="speech_enhancement", model_names=["MossFormerGAN_SE_16K"])
+    if torch.device(moss.models[0].device).type != device:
+        raise RuntimeError(f"MossFormerGAN did not initialize on {device}")
+    tf = load_model(device, cpu_flash=True)
     out.mkdir(parents=True, exist_ok=True)
     with torch.inference_mode():
         for f, info in zip(files, formats):
@@ -96,7 +106,13 @@ def main():
                 m = np.asarray(moss(wave[None, :]), dtype="float32").reshape(-1)
                 if m.shape != (LENGTH,) or not np.isfinite(m).all():
                     raise ValueError(f"Invalid MossFormer output for {f.name}")
-                y = .75 * np.clip(y, -1, 32767/32768) + .25 * align(m, np.clip(y, -1, 32767/32768))[0]
+                d = np.clip(y, -1, 32767/32768)
+                b = .75 * d + .25 * align_for_blend(m, d)[0]
+                u = tf(x[None, :])[0].cpu().numpy()
+                if u.shape != (LENGTH,) or not np.isfinite(u).all():
+                    raise ValueError(f"Invalid TF-Locoformer output for {f.name}")
+                u, _ = align_for_blend(u, b)
+                y = (1 - TF_FRACTION) * b + TF_FRACTION * u
             if y.shape != (LENGTH,) or not bool(np.isfinite(y).all()):
                 raise ValueError(f"Invalid output for {f.name}")
             end = 32767 / 32768 if info.subtype == "PCM_16" else 1.0

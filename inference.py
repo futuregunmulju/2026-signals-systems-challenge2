@@ -30,7 +30,32 @@ def prepare_bundle():
             path.write_bytes(payload)
     check_weights()
 
+def prepare_tf_bundle():
+    from tempfile import NamedTemporaryFile
+
+    expected = "6ffa518f2b73bed289e38349366eb777c94b9130acc32bf4c085cb049d9d1666"
+    path = ROOT / "vendor_tfloco/dns2020.pth"
+    if path.is_file() and digest(path) == expected:
+        return
+    names = [ROOT / f"tf-weights.part{i:02d}" for i in (1, 2, 3, 4)]
+    if not all(p.is_file() for p in names):
+        raise SystemExit("Missing TF-Locoformer weight parts. Download the complete main ZIP.")
+    temp = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as f:
+            temp = Path(f.name)
+            for part in names:
+                f.write(part.read_bytes())
+        if digest(temp) != expected:
+            raise RuntimeError("TF-Locoformer weight SHA-256 mismatch")
+        temp.replace(path)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
     prepare_bundle()
+    prepare_tf_bundle()
     from denoise import main
     main()

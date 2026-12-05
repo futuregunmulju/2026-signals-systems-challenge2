@@ -228,3 +228,4 @@ __marimo__/
 /checkpoints/
 /vendor_mpsenet/
 *.wav
+/vendor_tfloco/dns2020.pth
