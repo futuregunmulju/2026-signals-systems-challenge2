@@ -36,7 +36,12 @@ def align_for_blend(x,y):
     gain=a/max(p,1e-9); cos=abs(a)/max(math.sqrt(p*q),1e-9)
     return z*np.float32(gain) if .25<=abs(gain)<=4 else y,float(np.clip(cos,0,1))
 
-TF_FRACTION = 0.40
+# Final ensemble: plain waveform average, weights = 13 equal slots (found by greedy forward selection on our own eval set)
+FT_SHA = {
+    "finetuned/g_b2_best.pt": "fc7769bd6c1fa5b72d4dd8ea7e5906d81eb57ace425b26a71f4571cc62fef5ca",
+    "finetuned/g_b2_final.pt": "b4c1148cd677c85bd6f3225add1e71637d97fe10bf8f84035ff2f58875097f9a",
+}
+W = {"dns": 1, "b2_best": 1, "b2_final": 2, "moss": 1, "tf": 8}  # /13
 
 
 def main():
@@ -81,6 +86,18 @@ def main():
     spec = cfg.n_fft, cfg.hop_size, cfg.win_size, cfg.compress_factor
     model = MPNet(cfg).to(device).eval()
     model.load_state_dict(torch.load(ckpt, weights_only=True, map_location="cpu")["generator"])
+    def load_ft(rel):
+        from io import BytesIO
+        parts = sorted((ROOT / "finetuned").glob(Path(rel).stem + ".part*"))
+        if not parts:
+            raise SystemExit(f"Missing fine-tuned weight parts for {rel}")
+        blob = b"".join(p.read_bytes() for p in parts)
+        if hashlib.sha256(blob).hexdigest() != FT_SHA[rel]:
+            raise RuntimeError(f"Checkpoint SHA256 mismatch: {rel}")
+        m = MPNet(cfg).to(device).eval()
+        m.load_state_dict(torch.load(BytesIO(blob), weights_only=True, map_location="cpu")["generator"])
+        return m
+    mp_models = {"dns": model, "b2_best": load_ft("finetuned/g_b2_best.pt"), "b2_final": load_ft("finetuned/g_b2_final.pt")}
     os.chdir(ROOT)  # ClearVoice 0.1.2 resolves checkpoint_dir from cwd.
     if device == "cpu":
         with patch.object(torch.backends.mps, "is_available", return_value=False):
@@ -101,18 +118,22 @@ def main():
             y = wave
             if float(rms) > 1e-8:
                 mag, pha, _ = mag_pha_stft((x / rms)[None, :], *spec)
-                amp, phase, _ = model(mag, pha)
-                y = (mag_pha_istft(amp, phase, *spec)[0] * rms).cpu().numpy()
+                acc = np.zeros(LENGTH, dtype=np.float64)
+                for k, net in mp_models.items():
+                    amp, phase, _ = net(mag, pha)
+                    o = (mag_pha_istft(amp, phase, *spec)[0] * rms).cpu().numpy()
+                    if o.shape != (LENGTH,) or not np.isfinite(o).all():
+                        raise ValueError(f"Invalid MP-SENet({k}) output for {f.name}")
+                    acc += W[k] * o
                 m = np.asarray(moss(wave[None, :]), dtype="float32").reshape(-1)
                 if m.shape != (LENGTH,) or not np.isfinite(m).all():
                     raise ValueError(f"Invalid MossFormer output for {f.name}")
-                d = np.clip(y, -1, 32767/32768)
-                b = .75 * d + .25 * align_for_blend(m, d)[0]
+                acc += W["moss"] * m
                 u = tf(x[None, :])[0].cpu().numpy()
                 if u.shape != (LENGTH,) or not np.isfinite(u).all():
                     raise ValueError(f"Invalid TF-Locoformer output for {f.name}")
-                u, _ = align_for_blend(u, b)
-                y = (1 - TF_FRACTION) * b + TF_FRACTION * u
+                acc += W["tf"] * u
+                y = (acc / sum(W.values())).astype(np.float32)
             if y.shape != (LENGTH,) or not bool(np.isfinite(y).all()):
                 raise ValueError(f"Invalid output for {f.name}")
             end = 32767 / 32768 if info.subtype == "PCM_16" else 1.0
